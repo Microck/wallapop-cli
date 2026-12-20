@@ -243,6 +243,14 @@ func (c *Client) EditItem(ctx context.Context, hash, ownerHash string, in EditIn
 	if current.Location.Lat != 0 || current.Location.Lng != 0 {
 		payload["location"] = map[string]any{"latitude": current.Location.Lat, "longitude": current.Location.Lng, "approximated": false}
 	}
+	if current.Delivery != nil {
+		payload["delivery"] = current.Delivery
+	}
+	if len(in.Images) > 0 {
+		// `pictures` lists the originals to keep. Without it Wallapop adds the
+		// new files to the old gallery instead of replacing it.
+		payload["pictures"] = []any{}
+	}
 	var out any
 	editImages := in.Images
 	if len(editImages) > 1 {

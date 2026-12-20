@@ -28,6 +28,10 @@ const (
 
 // Item is the fake's canonical listing; every endpoint renders from it.
 type Item struct {
+	// NoShipping is the seller's shipping toggle turned off. CostConfig is the
+	// id an edit has to echo to keep the seller's shipping setup.
+	NoShipping  bool
+	CostConfig  string
 	Hash        string
 	Slug        string
 	Title       string
@@ -607,7 +611,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 			"images":          fakeImages(it.Hash, it.Images),
 			"location":        map[string]any{"latitude": 40.4, "longitude": -3.7, "city": "Madrid", "postal_code": "28001", "country_code": "ES"},
 			"type_attributes": s.itemTypeAttrs(it),
-			"shipping":        map[string]bool{"item_is_shippable": true},
+			"shipping":        map[string]any{"item_is_shippable": true, "user_allows_shipping": !it.NoShipping, "cost_configuration_id": it.CostConfig},
 			"favorited":       map[string]bool{"flag": s.Favorites[it.Hash]},
 			"counters":        map[string]int{"views": 12, "favorites": 3, "conversations": 1},
 			"modified_date":   it.Modified.UnixMilli(),
@@ -1103,6 +1107,12 @@ func (s *Server) editItem(w http.ResponseWriter, r *http.Request, it *Item) {
 	if inner, ok := attrs["attributes"].(map[string]any); ok {
 		flat = inner
 	}
+	// Recorded live 2026-12-19: the detail reports the weight tier as a string,
+	// and a write that sends it back as one is an empty 400.
+	if _, ok := flat["up_to_kg"].(string); ok {
+		w.WriteHeader(400)
+		return
+	}
 	s.mu.Lock()
 	if v, ok := flat["title"].(string); ok && v != "" {
 		it.Title = v
@@ -1116,9 +1126,19 @@ func (s *Server) editItem(w http.ResponseWriter, r *http.Request, it *Item) {
 	if v, ok := flat["condition"].(string); ok && v != "" {
 		it.Condition = v
 	}
-	if images >= 0 {
-		it.Images = images
+	// The old gallery survives a write that does not list what to keep.
+	kept := max(it.Images, 1)
+	if pics, ok := attrs["pictures"].([]any); ok {
+		kept = len(pics)
 	}
+	if images >= 0 {
+		it.Images = kept + images
+	}
+	// A write without a delivery block turns the seller's shipping off.
+	delivery, _ := attrs["delivery"].(map[string]any)
+	allowed, _ := delivery["allowed_by_user"].(bool)
+	it.NoShipping = !allowed
+	it.CostConfig, _ = delivery["cost_configuration_id"].(string)
 	// The write replaces the attribute set, so the fake stores exactly what
 	// arrived: an edit that drops an attribute really loses it.
 	stored := map[string]string{}
@@ -1129,6 +1149,8 @@ func (s *Server) editItem(w http.ResponseWriter, r *http.Request, it *Item) {
 		}
 		if sv, ok := v.(string); ok {
 			stored[k] = sv
+		} else if n, ok := v.(float64); ok {
+			stored[k] = strconv.FormatFloat(n, 'f', 1, 64)
 		}
 	}
 	it.Attrs = stored

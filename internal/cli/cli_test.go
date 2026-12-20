@@ -1674,6 +1674,53 @@ func TestItemEditKeepsCategoryAttrs(t *testing.T) {
 	}
 }
 
+// Editing one field must leave the seller's shipping alone: Wallapop turns it
+// off when the write carries no delivery block, and rejects the weight tier in
+// the string form its own detail endpoint reports.
+func TestItemEditKeepsShipping(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	it := h.fake.AddItem(fakewallapop.Item{
+		Hash: "hasheeeddddk", Title: "Bike", Price: 10, Seller: fakewallapop.UserHash,
+		CostConfig: "cost-1", Attrs: map[string]string{"brand": "Acme", "up_to_kg": "5.0"},
+	})
+	h.must("", "item", "edit", it.Hash, "--price", "20")
+	got := h.fake.Items[it.Hash]
+	if got.NoShipping || got.CostConfig != "cost-1" {
+		t.Fatalf("shipping after a price edit: off=%v cost=%q", got.NoShipping, got.CostConfig)
+	}
+	if got.Attrs["up_to_kg"] != "5.0" || got.Attrs["brand"] != "Acme" {
+		t.Fatalf("attributes after a price edit = %v", got.Attrs)
+	}
+}
+
+func TestItemEditKeepsShippingOff(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	it := h.fake.AddItem(fakewallapop.Item{Hash: "hasheeeddddj", Title: "Bike", Price: 10, Seller: fakewallapop.UserHash, NoShipping: true})
+	r := h.must("", "item", "edit", it.Hash, "--price", "20")
+	if !h.fake.Items[it.Hash].NoShipping {
+		t.Fatal("a price edit turned shipping on")
+	}
+	var shown struct{ Shippable bool }
+	decode(t, r.stdout, &shown)
+	if shown.Shippable {
+		t.Fatalf("shippable reported for a listing with shipping off: %s", r.stdout)
+	}
+}
+
+func TestItemEditReplacesWholeGallery(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	it := h.fake.AddItem(fakewallapop.Item{Hash: "hasheeeddddh", Title: "Bike", Price: 10, Seller: fakewallapop.UserHash, Images: 8})
+	img := filepath.Join(h.home, "new.png")
+	testPNG(t, img)
+	h.must("", "item", "edit", it.Hash, "--image", img, "--image", img)
+	if got := h.fake.Items[it.Hash].Images; got != 2 {
+		t.Fatalf("gallery after replacement = %d pictures, want 2", got)
+	}
+}
+
 // An edit resends the fields it is not changing, so those must come from the
 // detail endpoint: a stale rendered page would revert the listing's title.
 func TestItemEditDoesNotRevertToAStalePageTitle(t *testing.T) {
