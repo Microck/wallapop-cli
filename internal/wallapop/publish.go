@@ -229,6 +229,12 @@ func (c *Client) EditItem(ctx context.Context, hash, ownerHash string, in EditIn
 	}
 	attrs["title"], attrs["description"], attrs["condition"], attrs["price_amount"] = title, description, condition, price
 	for k, v := range in.Attrs {
+		if k == weightAttr {
+			if kg, ok := parseWeightKg(v); ok {
+				attrs[k] = kg
+				continue
+			}
+		}
 		attrs[k] = v
 	}
 	leaf, err := c.editLeafID(ctx, in, current)
@@ -244,7 +250,11 @@ func (c *Client) EditItem(ctx context.Context, hash, ownerHash string, in EditIn
 		payload["location"] = map[string]any{"latitude": current.Location.Lat, "longitude": current.Location.Lng, "approximated": false}
 	}
 	if current.Delivery != nil {
-		payload["delivery"] = current.Delivery
+		d := *current.Delivery
+		if kg, ok := attrs[weightAttr].(float64); ok {
+			d.MaxWeightKg = &kg
+		}
+		payload["delivery"] = &d
 	}
 	if len(in.Images) > 0 {
 		// `pictures` lists the originals to keep. Without it Wallapop adds the

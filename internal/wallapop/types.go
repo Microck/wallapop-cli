@@ -51,7 +51,7 @@ type Item struct {
 // Delivery is the shipping block of an item write.
 type Delivery struct {
 	AllowedByUser       bool     `json:"allowed_by_user"`
-	MaxWeightKg         *float64 `json:"max_weight_kg"`
+	MaxWeightKg         *float64 `json:"max_weight_kg,omitempty"`
 	CostConfigurationID string   `json:"cost_configuration_id,omitempty"`
 }
 

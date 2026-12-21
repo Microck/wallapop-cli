@@ -1686,11 +1686,25 @@ func TestItemEditKeepsShipping(t *testing.T) {
 	})
 	h.must("", "item", "edit", it.Hash, "--price", "20")
 	got := h.fake.Items[it.Hash]
-	if got.NoShipping || got.CostConfig != "cost-1" {
-		t.Fatalf("shipping after a price edit: off=%v cost=%q", got.NoShipping, got.CostConfig)
+	if got.NoShipping || got.CostConfig != "cost-1" || got.MaxWeightKg == nil || *got.MaxWeightKg != 5.0 {
+		t.Fatalf("shipping after a price edit: off=%v cost=%q maxWeight=%v", got.NoShipping, got.CostConfig, got.MaxWeightKg)
 	}
 	if got.Attrs["up_to_kg"] != "5.0" || got.Attrs["brand"] != "Acme" {
 		t.Fatalf("attributes after a price edit = %v", got.Attrs)
+	}
+}
+
+func TestItemEditKeepsShippingWithoutWeight(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	it := h.fake.AddItem(fakewallapop.Item{
+		Hash: "hasheeeddddm", Title: "Bike", Price: 10, Seller: fakewallapop.UserHash,
+		CostConfig: "cost-2",
+	})
+	h.must("", "item", "edit", it.Hash, "--price", "20")
+	got := h.fake.Items[it.Hash]
+	if got.NoShipping || got.CostConfig != "cost-2" || got.MaxWeightKg != nil {
+		t.Fatalf("shipping after a price edit without weight: off=%v cost=%q maxWeight=%v", got.NoShipping, got.CostConfig, got.MaxWeightKg)
 	}
 }
 

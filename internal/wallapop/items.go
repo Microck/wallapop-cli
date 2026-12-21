@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -232,6 +233,14 @@ func (s detailShipping) delivery(attrs typeAttrs) *Delivery {
 // string ("5.0") while the write only accepts a number.
 const weightAttr = "up_to_kg"
 
+func parseWeightKg(s string) (float64, bool) {
+	kg, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(kg) || math.IsInf(kg, 0) || kg <= 0 {
+		return 0, false
+	}
+	return kg, true
+}
+
 // typeAttrs decodes the category attribute table. Each entry arrives as a
 // {"value": ...} object (recorded live: condition, and on vertical listings
 // brand/model/year); entries shaped otherwise are skipped, since the item
@@ -253,7 +262,7 @@ func (m *typeAttrs) UnmarshalJSON(b []byte) error {
 		}
 	}
 	if s, ok := out[weightAttr].(string); ok {
-		if kg, err := strconv.ParseFloat(s, 64); err == nil {
+		if kg, ok := parseWeightKg(s); ok {
 			out[weightAttr] = kg
 		}
 	}

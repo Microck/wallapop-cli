@@ -28,10 +28,11 @@ const (
 
 // Item is the fake's canonical listing; every endpoint renders from it.
 type Item struct {
-	// NoShipping is the seller's shipping toggle turned off. CostConfig is the
-	// id an edit has to echo to keep the seller's shipping setup.
+	// NoShipping is the seller's shipping toggle turned off. CostConfig and
+	// MaxWeightKg record the shipping setup echoed back by an edit.
 	NoShipping  bool
 	CostConfig  string
+	MaxWeightKg *float64
 	Hash        string
 	Slug        string
 	Title       string
@@ -1113,6 +1114,16 @@ func (s *Server) editItem(w http.ResponseWriter, r *http.Request, it *Item) {
 		w.WriteHeader(400)
 		return
 	}
+	delivery, _ := attrs["delivery"].(map[string]any)
+	var maxWeight *float64
+	if rawWeight, exists := delivery["max_weight_kg"]; exists {
+		wKg, ok := rawWeight.(float64)
+		if !ok {
+			w.WriteHeader(400)
+			return
+		}
+		maxWeight = &wKg
+	}
 	s.mu.Lock()
 	if v, ok := flat["title"].(string); ok && v != "" {
 		it.Title = v
@@ -1135,10 +1146,10 @@ func (s *Server) editItem(w http.ResponseWriter, r *http.Request, it *Item) {
 		it.Images = kept + images
 	}
 	// A write without a delivery block turns the seller's shipping off.
-	delivery, _ := attrs["delivery"].(map[string]any)
 	allowed, _ := delivery["allowed_by_user"].(bool)
 	it.NoShipping = !allowed
 	it.CostConfig, _ = delivery["cost_configuration_id"].(string)
+	it.MaxWeightKg = maxWeight
 	// The write replaces the attribute set, so the fake stores exactly what
 	// arrived: an edit that drops an attribute really loses it.
 	stored := map[string]string{}
