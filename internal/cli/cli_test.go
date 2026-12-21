@@ -41,8 +41,11 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("HOME", home)
-	// Keep MCP installation tests inside the disposable home even when the
-	// developer runs the suite from a configured Codex environment.
+	// os.UserHomeDir reads USERPROFILE on Windows, and Claude Code and Codex
+	// honor their own config-home variables ahead of it. Isolate all of them so
+	// MCP installation tests never write to a developer's real configs.
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 	t.Setenv("WALLAPOP_PROFILE", "")
 	t.Setenv("WALLAPOP_SESSION_TOKEN", "")
