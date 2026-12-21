@@ -780,3 +780,44 @@ func TestMCPInstallRejectsAnUnknownHarness(t *testing.T) {
 		t.Fatalf("exit %d stderr %q", r.code, r.stderr)
 	}
 }
+
+// Even when the outer shell sets Windows USERPROFILE or harness-specific
+// config overrides, the test harness keeps every MCP install inside its
+// disposable home directory.
+func TestMCPInstallIsolatesHomeAndHarnessEnvVars(t *testing.T) {
+	outer := t.TempDir()
+	t.Setenv("HOME", outer)
+	t.Setenv("USERPROFILE", outer)
+	t.Setenv("CLAUDE_CONFIG_DIR", outer)
+	t.Setenv("CODEX_HOME", outer)
+
+	h := newHarness(t)
+	if got := os.Getenv("USERPROFILE"); got != h.home {
+		t.Fatalf("USERPROFILE = %q, want %q", got, h.home)
+	}
+	if got := os.Getenv("CLAUDE_CONFIG_DIR"); got != "" {
+		t.Fatalf("CLAUDE_CONFIG_DIR = %q, want empty", got)
+	}
+
+	for _, tc := range []struct{ harness, path string }{
+		{"claude-code", filepath.Join(h.home, ".claude.json")},
+		{"codex", filepath.Join(h.home, ".codex", "config.toml")},
+		{"cursor", filepath.Join(h.home, ".cursor", "mcp.json")},
+	} {
+		var c struct {
+			Path   string
+			Action string
+		}
+		decode(t, h.must("", "mcp", "install", tc.harness).stdout, &c)
+		if c.Action != "added" || c.Path != tc.path {
+			t.Fatalf("%s: got %+v, want added at %s", tc.harness, c, tc.path)
+		}
+	}
+	entries, err := os.ReadDir(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("install leaked files into outer env dir: %v", entries)
+	}
+}
