@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -96,6 +97,10 @@ func mergeItem(page, detail Item) Item {
 	// Only the detail endpoint exposes the category attribute table, and
 	// `item edit` has to resend it or the write clears it.
 	page.Attributes = detail.Attributes
+	// So does the seller's shipping toggle: the page only knows whether the
+	// item could be shipped.
+	page.Delivery = detail.Delivery
+	page.Shippable = detail.Shippable
 	return page
 }
 
@@ -189,16 +194,51 @@ type itemDetail struct {
 		PostalCode string  `json:"postal_code"`
 		Country    string  `json:"country_code"`
 	} `json:"location"`
-	TypeAttributes typeAttrs `json:"type_attributes"`
-	Shipping       struct {
-		ItemIsShippable bool `json:"item_is_shippable"`
-	} `json:"shipping"`
-	Favorited flag `json:"favorited"`
-	Counters  struct {
+	TypeAttributes typeAttrs      `json:"type_attributes"`
+	Shipping       detailShipping `json:"shipping"`
+	Favorited      flag           `json:"favorited"`
+	Counters       struct {
 		Views     int `json:"views"`
 		Favorites int `json:"favorites"`
 	} `json:"counters"`
 	ModifiedDate msTime `json:"modified_date"`
+}
+
+// detailShipping separates what Wallapop would ship (item_is_shippable) from
+// what the seller allows. Only both together mean a buyer can ask for it.
+type detailShipping struct {
+	ItemIsShippable     bool   `json:"item_is_shippable"`
+	UserAllowsShipping  *bool  `json:"user_allows_shipping"`
+	CostConfigurationID string `json:"cost_configuration_id"`
+}
+
+func (s detailShipping) shippable() bool {
+	return s.ItemIsShippable && (s.UserAllowsShipping == nil || *s.UserAllowsShipping)
+}
+
+// delivery is the block an edit has to send back to keep shipping on, or nil
+// when the seller has it off and there is nothing to preserve.
+func (s detailShipping) delivery(attrs typeAttrs) *Delivery {
+	if s.UserAllowsShipping == nil || !*s.UserAllowsShipping {
+		return nil
+	}
+	d := &Delivery{AllowedByUser: true, CostConfigurationID: s.CostConfigurationID}
+	if kg, ok := attrs[weightAttr].(float64); ok {
+		d.MaxWeightKg = &kg
+	}
+	return d
+}
+
+// weightAttr is the shipping weight tier. The detail endpoint reports it as a
+// string ("5.0") while the write only accepts a number.
+const weightAttr = "up_to_kg"
+
+func parseWeightKg(s string) (float64, bool) {
+	kg, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(kg) || math.IsInf(kg, 0) || kg <= 0 {
+		return 0, false
+	}
+	return kg, true
 }
 
 // typeAttrs decodes the category attribute table. Each entry arrives as a
@@ -219,6 +259,11 @@ func (m *typeAttrs) UnmarshalJSON(b []byte) error {
 		}
 		if err := json.Unmarshal(v, &d); err == nil && d.Value != nil {
 			out[k] = d.Value
+		}
+	}
+	if s, ok := out[weightAttr].(string); ok {
+		if kg, ok := parseWeightKg(s); ok {
+			out[weightAttr] = kg
 		}
 	}
 	*m = out
@@ -248,7 +293,8 @@ func (c *Client) itemFromAPI(ctx context.Context, hash string) (Item, error) {
 		SellerHash:  d.User.ID,
 		Condition:   d.TypeAttributes.str("condition"),
 		Attributes:  d.TypeAttributes,
-		Shippable:   d.Shipping.ItemIsShippable,
+		Delivery:    d.Shipping.delivery(d.TypeAttributes),
+		Shippable:   d.Shipping.shippable(),
 		Favorited:   d.Favorited.Flag,
 		Location:    Location{Lat: d.Location.Latitude, Lng: d.Location.Longitude, City: d.Location.City, PostalCode: d.Location.PostalCode, Country: d.Location.Country},
 		Views:       d.Counters.Views,

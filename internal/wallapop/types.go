@@ -31,18 +31,28 @@ type Item struct {
 	// a garment's size). Only `item edit` reads it, to resend what it is not
 	// changing, so it stays out of the CLI's own output.
 	Attributes map[string]any `json:"-"`
-	Reserved   bool           `json:"reserved"`
-	Sold       bool           `json:"sold"`
-	Expired    bool           `json:"expired"`
-	Shippable  bool           `json:"shippable"`
-	Favorited  bool           `json:"favorited"`
-	Location   Location       `json:"location"`
-	Views      int            `json:"views,omitempty"`
-	Favorites  int            `json:"favorites,omitempty"`
-	Images     []string       `json:"images,omitempty"`
-	URL        string         `json:"url"`
-	CreatedAt  time.Time      `json:"created_at,omitempty"`
-	ModifiedAt time.Time      `json:"modified_at,omitempty"`
+	// Delivery is the seller's own shipping setup. Like Attributes, only
+	// `item edit` reads it: a write that leaves it out turns shipping off.
+	Delivery   *Delivery `json:"-"`
+	Reserved   bool      `json:"reserved"`
+	Sold       bool      `json:"sold"`
+	Expired    bool      `json:"expired"`
+	Shippable  bool      `json:"shippable"`
+	Favorited  bool      `json:"favorited"`
+	Location   Location  `json:"location"`
+	Views      int       `json:"views,omitempty"`
+	Favorites  int       `json:"favorites,omitempty"`
+	Images     []string  `json:"images,omitempty"`
+	URL        string    `json:"url"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	ModifiedAt time.Time `json:"modified_at,omitempty"`
+}
+
+// Delivery is the shipping block of an item write.
+type Delivery struct {
+	AllowedByUser       bool     `json:"allowed_by_user"`
+	MaxWeightKg         *float64 `json:"max_weight_kg,omitempty"`
+	CostConfigurationID string   `json:"cost_configuration_id,omitempty"`
 }
 
 type SearchPage struct {
