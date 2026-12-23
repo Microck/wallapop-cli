@@ -57,47 +57,52 @@ completion <shell>
   first Profile becomes default. The Session records `session_expires`, the imported
   cookie's expiry (not exposed by `auth status` for managed sessions; only the renewal
   warning reads it), and `session_issued`. `session_issued` is the import time, and when the login's own
-  mint, `auth status --check`, `auth refresh` or `doctor` see a later engine renewal
+  mint, `auth status --check`, `auth refresh` or `doctor` see a later renewal
   (`last_refresh`), the expiry moves to that renewal plus the recorded lifetime, at least 30
   days, since each mint re-issues the cookie with a fresh 30-day expiry. After a successful login, when stdin and stderr are terminals,
-  `--no-input` is not set, `CI` is not `true`, `WALLAPOP_SESSION_TOKEN` and
-  `WALLAPOP_GALLETON_*` are unset, and the renewal service is not installed yet, it asks on
+  `--no-input` is not set, `CI` is not `true`, `WALLAPOP_SESSION_TOKEN` is unset, and the renewal service is not installed yet, it asks on
   stderr `keep this login alive in the background? [Y/n]`. Yes or an empty line runs the
-  `auth service enable` code path and reports the unit on stderr; end of input counts as no; no prints
+  `auth service enable` code path and says so on stderr; end of input counts as no; no prints
   ``run `wallapop auth service enable` later to turn it on``. `--service` answers yes without
   asking and always runs the enable again, which retries a half-failed one (works with
   `--no-input`; a failure is exit 1 with the login kept), `--no-service` answers no; the two
   are exclusive (exit 2). The status is printed on stdout after the choice.
 - `auth status` shows locally stored profile/account metadata and the session source;
   `--check` obtains a usable token and reports `session_valid`. Managed cookie expiry is
-  omitted because the daemon API does not expose it. When the imported cookie expires within
-  48 h and the renewal service is not installed, it adds a `warning` (also on stderr; never
-  with `WALLAPOP_GALLETON_*` overrides, whose owner runs the engine); the exit code is
-  unchanged.
+  omitted because Galleton does not expose it. When the imported cookie expires within
+  48 h and the renewal service is not installed, it adds a `warning` (also on stderr); the exit
+  code is unchanged.
 - `auth refresh` explicitly requests renewal and prints status. A failed or paused renewal
   fails the command; provider expiry/revocation can require another browser import.
-- `auth logout [--yes]` forgets the daemon session before deleting the local reference.
+- `auth logout [--yes]` forgets the Galleton session before deleting the local reference.
   Failed deletion preserves the reference for retry. This does not revoke the browser login.
-- `auth service run` keeps renewal in the foreground. `enable` explicitly installs a user
-  OS-login service/task, `disable` removes it, `status` inspects without starting it, and
-  `stop` drains an idle engine. Active clients prevent shutdown. No service is installed
-  without consent: only `enable`, or a yes to the login prompt or `--service`. `status` also reports, from a running engine, `proxied`,
-  `paused_until`, and `proxy_mismatch` when it runs with another proxy setting.
+- `auth service enable` starts background renewal, now and at every OS login; `disable` stops
+  it and keeps the sessions; `status` prints `startup_installed`, `state_dir`, `proxied` and
+  `paused_until`. The service belongs to Galleton and is shared by every program that uses it;
+  `disable` says so. It is installed only by `enable`, or a yes to the login prompt or
+  `--service`, and removed only by `disable`.
 
-Session mechanics: a pinned Galleton v0.1.1 executable is included in release binaries and
-managed by the CLI. It renews through the existing `GET /api/auth/session` endpoint, extracts
-`/token`, requires a replacement cookie, and persists rotated credentials in its encrypted
-vault. The provider adapter's interval is 240 seconds, not a promise about token lifetime.
-Its `block_signatures` turn a CloudFront 403 page, or any non-JSON 403, during renewal into a
-temporary refusal (`upstream_blocked`, exit 5) that keeps the session; `min_interval_ms`
-spaces renewals one second apart. When a proxy is set, the adapter gets
-`proxy_env: WALLAPOP_PROXY` and the engine gets the URL in its environment only; a running
-engine with a different proxy setting is refused, not shared. These fields are outside
-Galleton's configuration hash, so sessions imported by v0.3.x keep working. Only the bearer
-token is handed to the existing API transport. Uploads and PubNub keep separate transports.
+Session mechanics: the CLI connects to the Galleton that all programs of the user share. The
+first command that needs a session downloads the release pinned in `internal/cli/galleton.json`
+and verifies its checksum. On a machine without Galleton, `--help`, `--version`, `auth status`, `auth logout` with nothing saved,
+`auth service status` and `auth service disable` never download it. Galleton renews through the
+existing `GET /api/auth/session` endpoint, extracts `/token`, requires a replacement cookie, and
+persists rotated credentials in its encrypted vault. The renewal interval is 240 seconds, not a
+promise about token lifetime. The provider's `block_signatures` turn a CloudFront 403 page, or
+any non-JSON 403, during renewal into a temporary refusal (`upstream_blocked`, exit 5) that keeps
+the session; `min_interval_ms` spaces renewals one second apart. The proxy is stored with the
+provider. A command with another proxy setting is refused (exit 1); `auth login`, `auth refresh`
+and `config set proxy` switch it. Only the bearer token is handed to the existing API transport.
+Uploads and PubNub keep separate transports.
+
+Sessions in the private `wallapop-cli/galleton/` directory of v0.6.1 and older move to the shared
+Galleton on the first command that needs a session. A move that fails is a warning, and keeps the
+directory; until it succeeds, `auth logout` and `profile remove` fail and keep the reference. When
+the CLI cannot confirm that its proxy setting is the one those sessions used, it moves nothing and
+exits 1 until `auth refresh`, `auth login` or `config set proxy` chooses the current setting.
 
 When a request of the CLI's own meets Wallapop's bot protection (a non-JSON 403 after the
-browser user agent retry, or a 429), the CLI pauses the engine it already uses for 15
+browser user agent retry, or a 429), the CLI pauses renewals for 15
 minutes through Galleton's persisted provider pause. Paused renewals fail with
 `provider_paused` and the pause's end time (exit 5); a held token keeps working.
 
@@ -109,9 +114,9 @@ exists; failure is a warning so public Watch checks can still run.
 Legacy cookie profiles migrate on first authenticated use. After obtaining a usable token,
 the CLI atomically replaces the local cookie with a stable `galleton_id`. Concurrent saves
 preserve other profiles; stale saves cannot resurrect a removed profile. An interrupted
-migration adopts the existing daemon session instead of overwriting its rotated cookie.
+migration adopts the existing Galleton session instead of overwriting its rotated cookie.
 `WALLAPOP_SESSION_TOKEN` remains a non-persistent explicit environment override; it is not
-silently migrated. See [the lifecycle guide](galleton.md) and ADR 0003.
+silently migrated. See [the lifecycle guide](galleton.md) and ADR 0004.
 
 ### profile
 
@@ -460,6 +465,7 @@ and leave the previous config unchanged.
 - `config path | list | get KEY | set KEY VALUE` on `config.toml`. `set proxy` validates
   the scheme (`http`, `https`, `socks5`, `socks5h`), host and port, and refuses credentials
   because the file is world-readable; a rejected value is exit 2 and leaves the file untouched.
+  Saved sessions switch to the new proxy.
 - `doctor` checks: config parses, proxy in use (without credentials), Session mints,
   `api.wallapop.com` reachable, PubNub token obtainable, service unit state, and a `renewal`
   line marked as a warning (`"warning": true`, still `ok`) when the imported session cookie
@@ -527,7 +533,7 @@ Paths via XDG (`adrg/xdg`):
 |---|---|---|
 | config | `$XDG_CONFIG_HOME/wallapop-cli/config.toml` | 0644 |
 | session references | `$XDG_CONFIG_HOME/wallapop-cli/credentials.toml` | 0600, locked/atomic updates |
-| session vault | `$XDG_CONFIG_HOME/wallapop-cli/galleton/` | private directory, encrypted provider credentials |
+| saved sessions | `$XDG_CONFIG_HOME/galleton/`, shared with other programs | private directory, encrypted |
 | state | `$XDG_DATA_HOME/wallapop-cli/state.db` (SQLite, `modernc.org/sqlite`) | 0600 |
 | logs | `$XDG_STATE_HOME/wallapop-cli/` | |
 
@@ -556,7 +562,7 @@ topic = "wallapop"
 Env: `WALLAPOP_PROFILE`, `WALLAPOP_CONFIG` (config file path), `WALLAPOP_SESSION_TOKEN`
 (session cookie value for CI, wins over the credentials file), `WALLAPOP_ERROR_FORMAT`,
 `WALLAPOP_API_BASE_URL` / `WALLAPOP_WEB_BASE_URL` / `WALLAPOP_PUBNUB_BASE_URL` (tests),
-`WALLAPOP_PROXY`, `NO_COLOR`. `WALLAPOP_PROXY` (or config `proxy`) sends every Wallapop and
+`WALLAPOP_PROXY`, `WALLAPOP_GALLETON_DIR` (a separate Galleton in this directory), `NO_COLOR`. `WALLAPOP_PROXY` (or config `proxy`) sends every Wallapop and
 PubNub request and every session renewal through that proxy, ignores `HTTPS_PROXY` and
 `NO_PROXY`, and fails with exit 6 rather than going direct when the proxy is unreachable;
 an invalid proxy fails every command but `config` with exit 2. Without one,

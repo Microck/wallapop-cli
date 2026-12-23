@@ -11,7 +11,7 @@ import (
 // ParseProxy validates a proxy URL. http and https proxies tunnel with
 // CONNECT; socks5h resolves Wallapop's host names on the proxy, so no DNS
 // query leaves this machine directly (Go's socks5 does the same). The rules
-// match what the session engine accepts, so one value works for both.
+// match what Galleton accepts, so one value works for both.
 func ParseProxy(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {

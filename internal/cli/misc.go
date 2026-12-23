@@ -101,6 +101,17 @@ Examples:
 			if err := a.saveConfig(); err != nil {
 				return err
 			}
+			// The user changed the proxy, so saved sessions follow it.
+			// WALLAPOP_PROXY would win, and then nothing changed.
+			if args[0] == "proxy" && os.Getenv(proxyEnv) == "" && len(a.Creds.Profiles) > 0 && a.hasGalleton() {
+				a.proxy, a.switchProxy = "", true
+				if err := a.applyProxy(); err != nil {
+					return err
+				}
+				if _, err := a.galletonClient(cmd.Context()); err != nil {
+					return fmt.Errorf("the proxy was saved, but session renewals do not use it yet: %w", managedError(cmd.Context(), err))
+				}
+			}
 			return a.Printer.Print(map[string]any{args[0]: value})
 		}},
 	)

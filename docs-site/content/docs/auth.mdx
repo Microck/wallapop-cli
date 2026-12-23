@@ -1,11 +1,11 @@
 ---
 title: Authentication
-description: Import a browser session; the bundled engine handles renewal and private storage.
+description: Import a browser session once; the CLI stores it encrypted and renews it.
 ---
 
 Wallapop has no password API worth using. Google, Apple, Facebook and password accounts all end
-up at the same place, a session cookie in your browser. The CLI imports that cookie and then
-automatically starts its bundled Galleton engine for renewal and encrypted storage.
+up at the same place, a session cookie in your browser. The CLI imports that cookie,
+stores it encrypted and renews it.
 
 <Callout type="idea" title="Why a cookie">
   An email and password login was tried and rejected; see ADR 0001 in the repository. Cookie
@@ -38,7 +38,7 @@ CLI also picks up `device_id` if it is there.
 
 ![Cookie-Editor feature list with the import and export option](/auth/cookie-editor-export.png)
 
-The CLI reads the export with Galleton's cookie parser and detects the format:
+The CLI reads the export and detects the format:
 
 - Netscape `cookies.txt`
 - Cookie-Editor or EditThisCookie JSON, as an array or a `{"url", "cookies"}` wrapper
@@ -72,19 +72,8 @@ Login validates the session and tells you who you are, so a bad export fails at 
 rather than three commands later. It also saves your account's location as the default search
 location. Your first search already works.
 
-## Managed sessions
-
-No separate daemon installation or setup is required. Release binaries include Galleton;
-the CLI starts it when authentication is needed and shares it across CLI, watch, and MCP
-processes. It shuts down shortly after its last active client exits.
-
-Existing saved cookies migrate automatically on their next authenticated use. After a
-successful migration, `credentials.toml` contains a `galleton_id` and account metadata,
-not the cookie. A failed migration preserves recovery information. Managed profiles never
-silently fall back to old cookies.
-
-Plain `go install` source builds prepare the pinned engine once using Go and the module
-cache; release binaries and `make install` already include it.
+The first login downloads [Galleton](https://github.com/Microck/galleton), the small program that
+keeps the session, and checks its checksum. It needs no setup.
 
 ## Staying logged in
 
@@ -94,7 +83,7 @@ wallapop auth status --check  # verify a usable API token
 wallapop auth refresh         # explicit renewal; nonzero exit on failure
 ```
 
-To renew between commands, explicitly enable a service at OS login:
+To keep the session renewed between commands, enable background renewal:
 
 ```bash
 wallapop auth service enable
@@ -102,7 +91,10 @@ wallapop auth service status
 wallapop auth service disable
 ```
 
-Nothing installs a startup service silently. After a successful `wallapop auth login` in a
+It starts when you log in to your computer. Other programs that use Galleton share the same
+service, so `disable` turns it off for them too. Saved sessions stay.
+
+The CLI never enables it without asking. After a successful `wallapop auth login` in a
 terminal, the CLI asks:
 
 ```text
@@ -115,10 +107,10 @@ on later. `--service` and `--no-service` answer without asking (`--service` also
 stdin or stderr is not a terminal, or when the service is already installed.
 
 Without the service, `wallapop auth status` and `wallapop doctor` warn when the session cookie
-from the login expires within 48 hours; the warning does not fail either command. `auth service run` is the foreground
-alternative for your own supervisor. `auth service stop` refuses to stop an engine still
-in use by another client. Renewal cannot override Wallapop expiry, revocation, or a
-requirement to log in again; it cannot run while the computer is off.
+from the login expires within 48 hours; the warning does not fail either command.
+
+Renewal cannot override Wallapop expiry, revocation, or a requirement to log in again, and it cannot
+run while the computer is off.
 
 ## Proxy
 
@@ -134,11 +126,10 @@ falls back to a direct connection: an unreachable proxy fails with exit `6`, an 
 with exit `2`. config.toml is world-readable, so a proxy with credentials goes in
 `WALLAPOP_PROXY` only. `wallapop doctor` shows the proxy in use, without credentials.
 
-The session engine renews through the same proxy. One already running with another proxy
-setting is refused, never shared: stop watch and MCP processes, run
-`wallapop auth service stop`, and run the command again. `auth service enable` and
-`watch service install` carry `WALLAPOP_PROXY` into their units and refuse one with
-credentials; on Windows, set the proxy in config instead.
+Saved sessions keep the proxy they were set up with, and a command with another setting is refused.
+To switch, run `wallapop config set proxy`, or set `WALLAPOP_PROXY` and run
+`wallapop auth refresh`, then restart a running `watch` or MCP server. `watch service install` carries `WALLAPOP_PROXY` into its unit and
+refuses one with credentials; on Windows, set the proxy in config instead.
 
 ## Blocks
 
@@ -147,11 +138,10 @@ exits `5` and the CLI pauses session renewals for 15 minutes, so they do not kee
 from the same address. The pause survives restarts and shows up as `paused_until` in
 `wallapop auth service status`. Commands keep using a valid access token meanwhile; once it
 needs renewing they exit `5` until the pause ends. A CloudFront page during renewal itself
-keeps the session: the engine backs off and retries instead of asking for a new login.
+keeps the session: the CLI waits and tries again instead of asking for a new login.
 
-Managed status reports `source: "galleton"` and the session ID. Cookie expiry is omitted
-because the daemon does not expose it. The [lifecycle and recovery guide](https://github.com/Microck/wallapop-cli/blob/main/docs/galleton.md)
-documents storage, source builds, failure recovery, and advanced external-daemon settings.
+[Saved sessions](https://github.com/Microck/wallapop-cli/blob/main/docs/galleton.md) has the details
+of storage, upgrades and recovery.
 
 ## Profiles
 
@@ -179,16 +169,15 @@ wallapop search "bici" --format jsonl
   <Folder name="$XDG_CONFIG_HOME/wallapop-cli" defaultOpen>
     <File name="config.toml" />
     <File name="credentials.toml" />
-    <Folder name="galleton (private encrypted vault)" />
   </Folder>
+  <Folder name="$XDG_CONFIG_HOME/galleton (encrypted sessions)" />
   <Folder name="$XDG_DATA_HOME/wallapop-cli">
     <File name="state.db" />
   </Folder>
 </Files>
 
-The CLI writes `credentials.toml` at mode `0600`. It holds managed-session references, not
-provider cookies. The private `galleton` directory contains the vault and its local API token
-and encryption key; do not share that directory.
+The CLI writes `credentials.toml` at mode `0600`. It holds session references, not cookies. The
+`galleton` directory holds the encrypted sessions and their key; do not share it.
 
 ## Log out
 
@@ -197,5 +186,5 @@ wallapop auth logout --profile alt   # keeps config and watches
 wallapop profile remove alt          # removes everything for that account
 ```
 
-For managed profiles, these commands forget the daemon session first. A daemon outage
-fails the command without discarding the local reference, so removal can be retried.
+Both delete the saved session first. If that fails, the command fails and keeps the reference, so
+you can run it again.

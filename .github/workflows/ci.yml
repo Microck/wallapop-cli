@@ -23,13 +23,40 @@ jobs:
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
       - name: test
-        run: go test ./... -count=1
+        run: go test -race ./... -count=1
       - name: build
-        run: go build ./...
+        run: |
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -o /dev/null ./cmd/wallapop
+            done
+          done
+      - name: GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          args: check
       # The command reference is generated from the cobra tree. If a flag moved
       # and nobody regenerated, the published docs are wrong, so fail here.
       - name: docs reference is current
         run: make docs-check
+
+  # Tests that need a login run on Linux only: Go cannot be told to trust the
+  # fake Wallapop's certificate elsewhere.
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./internal/config -count=1
 
   docs-site:
     runs-on: ubuntu-latest

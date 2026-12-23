@@ -98,6 +98,7 @@ type Request struct {
 	Query  url.Values
 	UA     string
 	Auth   string
+	Remote string // client address, to tell proxied from direct requests
 }
 
 type Server struct {
@@ -122,6 +123,7 @@ type Server struct {
 	BlockNextAPI  bool // next api.wallapop.com request gets a CloudFront 403
 	BlockAPI      bool // every api.wallapop.com request gets a CloudFront 403
 	MintEmpty     bool // /api/auth/session answers {} (invalid session)
+	BlockMint     bool // /api/auth/session gets a CloudFront 403
 	MalformedItem bool // /api/v3/items/{hash} answers non-JSON
 	PictureStatus int  // nonzero rejects picture2 uploads
 	CreateCalls   int
@@ -149,7 +151,7 @@ func New() *Server {
 		Offers:            map[string]*Offer{},
 		OfferRestrictions: OfferRestrictions{MaxOffersPerDay: 10, RemainingOffersPerDay: 8, MaxOfferPercentage: 30},
 	}
-	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(s.handle))
 	return s
 }
 
@@ -222,8 +224,8 @@ func (s *Server) RequestsUnder(prefix string) []Request {
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	s.Requests = append(s.Requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), UA: r.UserAgent(), Auth: r.Header.Get("Authorization")})
-	block := (s.BlockNextAPI || s.BlockAPI) && strings.HasPrefix(r.URL.Path, "/api/v3/")
+	s.Requests = append(s.Requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), UA: r.UserAgent(), Auth: r.Header.Get("Authorization"), Remote: r.RemoteAddr})
+	block := (s.BlockNextAPI || s.BlockAPI) && strings.HasPrefix(r.URL.Path, "/api/v3/") || s.BlockMint && r.URL.Path == "/api/auth/session"
 	if block {
 		s.BlockNextAPI = false
 	}

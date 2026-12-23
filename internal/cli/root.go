@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Microck/galleton/client"
 	"github.com/spf13/cobra"
 
 	"github.com/Microck/wallapop-cli/internal/config"
-	"github.com/Microck/wallapop-cli/internal/galleton"
 	"github.com/Microck/wallapop-cli/internal/output"
 	"github.com/Microck/wallapop-cli/internal/store"
 	"github.com/Microck/wallapop-cli/internal/wallapop"
@@ -27,7 +27,7 @@ import (
 
 // App is the per-invocation state shared by every command.
 type App struct {
-	sessionClient *galleton.Client
+	sessionClient *client.Client
 	loadedCreds   config.Credentials
 
 	Version string
@@ -58,26 +58,21 @@ type App struct {
 	managed *managedSession
 
 	// proxy is the validated proxy URL, credentials included, that all
-	// Wallapop traffic and the session engine use; empty for direct.
-	proxy       string
+	// Wallapop traffic and session renewals use; empty for direct.
+	proxy string
+	// switchProxy lets a command move saved sessions to this proxy setting. Only
+	// commands by which the user changes it set this; any other command that
+	// runs with another proxy, such as a job without WALLAPOP_PROXY, is refused.
+	switchProxy bool
+	// moveErr is why sessions of an older release are still in their old place.
+	moveErr     error
 	pauseMu     sync.Mutex
 	pausedUntil time.Time
 }
 
 // Execute runs the CLI and returns the process exit code.
 func Execute(version string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if handled, err := galleton.HandleHost(args); handled {
-		if err != nil {
-			return 1
-		}
-		return 0
-	}
 	app := &App{Version: version, Stdin: stdin, Stdout: stdout, Stderr: stderr}
-	defer func() {
-		if app.sessionClient != nil {
-			app.sessionClient.Close()
-		}
-	}()
 	root := app.rootCmd()
 	root.SetArgs(args)
 	root.SetIn(stdin)
@@ -217,10 +212,10 @@ func (a *App) setup(cmd *cobra.Command) error {
 }
 
 // applyProxy routes all Wallapop traffic through WALLAPOP_PROXY, else the
-// config's proxy, with no fallback to a direct connection. The session engine
+// config's proxy, with no fallback to a direct connection. Galleton
 // gets the same proxy for renewals.
 func (a *App) applyProxy() error {
-	raw, src := os.Getenv(galleton.ProxyEnv), galleton.ProxyEnv
+	raw, src := os.Getenv(proxyEnv), proxyEnv
 	if raw == "" {
 		raw, src = a.Cfg.Proxy, "config proxy"
 	}
@@ -231,7 +226,7 @@ func (a *App) applyProxy() error {
 	if err != nil {
 		return output.Usagef("%s: %v. Nothing is sent to wallapop until it is fixed", src, err)
 	}
-	if u.User != nil && src != galleton.ProxyEnv {
+	if u.User != nil && src != proxyEnv {
 		return output.Usagef("config proxy: config.toml is world-readable, so it must not hold proxy credentials. Remove them with `wallapop config set proxy URL` and pass a proxy with credentials through WALLAPOP_PROXY. Nothing is sent to wallapop until it is fixed")
 	}
 	a.Client.UseProxy(u)

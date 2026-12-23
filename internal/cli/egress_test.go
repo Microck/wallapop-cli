@@ -8,45 +8,48 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Microck/wallapop-cli/internal/fakewallapop"
 )
 
-// forwardProxy is a plain HTTP forward proxy that counts what it relays.
-func forwardProxy(t *testing.T) (*httptest.Server, *atomic.Int64) {
+// connectProxy is an HTTP CONNECT proxy that asks for a user and password. It
+// returns its URL and whether a request the fake saw came through it.
+func connectProxy(t *testing.T) (string, func(fakewallapop.Request) bool) {
 	t.Helper()
-	var relayed atomic.Int64
-	direct := &http.Transport{Proxy: nil}
-	t.Cleanup(direct.CloseIdleConnections)
+	var tunnels sync.Map // local addresses of the connections to the fake
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !r.URL.IsAbs() {
-			http.Error(w, "not a proxy request", http.StatusBadRequest)
+		auth := &http.Request{Header: http.Header{"Authorization": r.Header.Values("Proxy-Authorization")}}
+		if user, pass, ok := auth.BasicAuth(); r.Method != http.MethodConnect || !ok || user != "alice" || pass != "pr0xy-secret" {
+			w.WriteHeader(http.StatusProxyAuthRequired)
 			return
 		}
-		relayed.Add(1)
-		out, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
+		upstream, err := net.Dial("tcp", r.Host)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		out.Header = r.Header.Clone()
-		out.Header.Del("Proxy-Authorization")
-		resp, err := direct.RoundTrip(out)
+		tunnels.Store(upstream.LocalAddr().String(), true)
+		conn, buf, err := w.(http.Hijacker).Hijack()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			upstream.Close()
 			return
 		}
-		defer resp.Body.Close()
-		for k, v := range resp.Header {
-			w.Header()[k] = v
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		go func() {
+			_, _ = io.Copy(upstream, buf)
+			upstream.Close()
+		}()
+		_, _ = io.Copy(conn, upstream)
+		conn.Close()
 	}))
 	t.Cleanup(srv.Close)
-	return srv, &relayed
+	return "http://alice:pr0xy-secret@" + strings.TrimPrefix(srv.URL, "http://"), func(r fakewallapop.Request) bool {
+		_, ok := tunnels.Load(r.Remote)
+		return ok
+	}
 }
 
 // closedAddr is a loopback address nothing listens on.
@@ -63,25 +66,56 @@ func closedAddr(t *testing.T) string {
 
 func TestProxyCarriesAllWallapopTraffic(t *testing.T) {
 	h := newHarness(t)
-	h.daemon.proxied = true
-	proxy, relayed := forwardProxy(t)
-	hostPort := strings.TrimPrefix(proxy.URL, "http://")
-	t.Setenv("WALLAPOP_PROXY", "http://alice:pr0xy-secret@"+hostPort)
+	proxy, proxied := connectProxy(t)
+	t.Setenv("WALLAPOP_PROXY", proxy)
 	h.fake.AddItem(bike("hashproxy001", 10))
 
 	h.login()
 	h.must("", "search", "bici", "--lat", "40", "--lng", "-3")
-	// The fake daemon renews on its own, directly; the real one gets the
-	// proxy through its adapter (covered in internal/galleton).
-	cli := len(h.fake.RequestsUnder("/")) - len(h.fake.RequestsTo("/api/auth/session"))
-	if got, want := relayed.Load(), int64(cli); got == 0 || got != want {
-		t.Fatalf("proxy relayed %d of %d requests", got, want)
+	h.must("", "auth", "refresh")
+	if h.mints() != 2 {
+		t.Fatalf("%d renewals", h.mints())
 	}
-
+	for _, r := range h.fake.RequestsUnder("/") {
+		if !proxied(r) {
+			t.Fatalf("%s %s went direct", r.Method, r.Path)
+		}
+	}
+	if st := h.must("", "auth", "service", "status"); !strings.Contains(st.stdout, `"proxied": true`) {
+		t.Fatal(st.stdout)
+	}
 	r := h.run("", "doctor")
-	if !strings.Contains(r.stdout, "http://"+hostPort) || strings.Contains(r.stdout+r.stderr, "pr0xy-secret") || strings.Contains(r.stdout, "alice") {
+	if !strings.Contains(r.stdout, "http://127.0.0.1:") || strings.Contains(r.stdout+r.stderr, "pr0xy-secret") || strings.Contains(r.stdout, "alice") {
 		t.Fatalf("doctor must show the proxy without credentials:\n%s\n%s", r.stdout, r.stderr)
 	}
+}
+
+// A saved session never moves to another proxy, or to none, because a command
+// happened to run without the setting. The user switches it.
+func TestSavedSessionKeepsItsProxyUntilTheUserSwitches(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	proxy, proxied := connectProxy(t)
+	t.Setenv("WALLAPOP_PROXY", proxy)
+	if r := h.run("", "me", "show"); r.code == 0 || !strings.Contains(r.stderr, "auth refresh") {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	h.must("", "auth", "refresh")
+	all := h.fake.RequestsTo("/api/auth/session")
+	if !proxied(all[len(all)-1]) {
+		t.Fatal("the renewal after the switch went direct")
+	}
+	t.Setenv("WALLAPOP_PROXY", "")
+	if r := h.run("", "me", "show"); r.code == 0 {
+		t.Fatal("a command without the proxy setting used the proxied session")
+	}
+	// Setting the proxy in the config is such a switch too.
+	h.must("", "config", "set", "proxy", "socks5h://"+closedAddr(t))
+	if r := h.run("", "auth", "service", "status"); r.code != 0 || !strings.Contains(r.stdout, `"proxied": true`) {
+		t.Fatalf("exit %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+	h.must("", "config", "set", "proxy", "")
+	h.must("", "me", "show")
 }
 
 func TestUnreachableProxyFailsClosed(t *testing.T) {
@@ -138,21 +172,6 @@ func TestConfigProxyWithCredentialsIsRefused(t *testing.T) {
 	h.must("", "config", "set", "proxy", "socks5h://127.0.0.1:1080")
 }
 
-// An external daemon that renews directly must not be used while the CLI is
-// told to send everything through a proxy.
-func TestProxyRefusesAnUnproxiedExternalDaemon(t *testing.T) {
-	h := newHarness(t)
-	proxy, _ := forwardProxy(t)
-	t.Setenv("WALLAPOP_PROXY", proxy.URL)
-	r := h.run("", "auth", "login", "--cookies", h.cookieFile())
-	if r.code == 0 || !strings.Contains(r.stderr, "proxy") {
-		t.Fatalf("exit %d\n%s", r.code, r.stderr)
-	}
-	if len(h.daemon.imports) != 0 {
-		t.Fatal("imported the session into a daemon that bypasses the proxy")
-	}
-}
-
 func TestBotBlockPausesSessionRenewals(t *testing.T) {
 	h := newHarness(t)
 	h.login()
@@ -161,30 +180,46 @@ func TestBotBlockPausesSessionRenewals(t *testing.T) {
 	if r.code != 5 || !strings.Contains(r.stderr, "renewals are paused until") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	if len(h.daemon.pauses) != 1 || h.daemon.pauses[0] != 900 {
-		t.Fatalf("pauses %v", h.daemon.pauses)
-	}
-	// A paused engine starts no renewal, and the CLI says why.
+	mints := h.mints()
+	// While paused nothing is renewed, also after a restart, and the CLI says why.
+	stopGalleton(t, h.galleton)
 	r = h.run("", "auth", "refresh")
-	if r.code != 5 || !strings.Contains(r.stderr, "paused") {
-		t.Fatalf("refresh while paused: exit %d\n%s", r.code, r.stderr)
+	if r.code != 5 || !strings.Contains(r.stderr, "paused") || h.mints() != mints {
+		t.Fatalf("refresh while paused: exit %d, %d renewals\n%s", r.code, h.mints()-mints, r.stderr)
 	}
-	st := h.must("", "auth", "service", "status")
-	if !strings.Contains(st.stdout, `"paused_until"`) {
-		t.Fatalf("status does not show the pause:\n%s", st.stdout)
+	var st struct {
+		PausedUntil time.Time `json:"paused_until"`
 	}
+	decode(t, h.must("", "auth", "service", "status").stdout, &st)
+	if left := time.Until(st.PausedUntil); left < 14*time.Minute || left > 15*time.Minute {
+		t.Fatalf("paused for %s", left)
+	}
+	// A valid token still works.
+	h.fake.BlockAPI = false
+	h.must("", "me", "show")
 }
 
-// A command that never used the session does not start the engine just to
-// pause it, and Wallapop's own JSON 403 is not a bot block.
-func TestBlockWithoutSessionDoesNotTouchTheEngine(t *testing.T) {
+// CloudFront's page during a renewal is a wait, not a dead session.
+func TestBlockedRenewalKeepsTheSession(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	h.fake.BlockMint = true
+	if r := h.run("", "auth", "refresh"); r.code != 5 || strings.Contains(r.stderr, "auth login") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	h.must("", "me", "show")
+}
+
+// A command that never used the session does not start Galleton just to
+// pause it.
+func TestBlockWithoutSessionDoesNotStartGalleton(t *testing.T) {
 	h := newHarness(t)
 	h.fake.BlockAPI = true
 	if r := h.run("", "search", "bici", "--lat", "40", "--lng", "-3"); r.code != 5 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	if len(h.daemon.calls) != 0 {
-		t.Fatalf("anonymous block reached the engine: %v", h.daemon.calls)
+	if _, err := os.Stat(filepath.Join(h.galleton, "api.token")); !os.IsNotExist(err) {
+		t.Fatal("an anonymous block started Galleton")
 	}
 }
 
@@ -218,9 +253,7 @@ func TestLoginReadsBrowserCookieExports(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.must("", "auth", "login", "--cookies", path)
-			if n := len(h.daemon.imports); n != 1 || h.daemon.imports[0].CookieHeader != session+"="+fakewallapop.ValidCookie {
-				t.Fatalf("imports %+v", h.daemon.imports)
-			}
+			// The login succeeds only with Wallapop's own cookie.
 			creds := managedCredentials(t, h)
 			if got := creds.Profiles["default"].DeviceID; got == "not-wallapops" || (strings.Contains(export, device) && got != device) {
 				t.Fatalf("device id %q", got)
@@ -232,7 +265,7 @@ func TestLoginReadsBrowserCookieExports(t *testing.T) {
 func TestLoginCookieFormatOverride(t *testing.T) {
 	h := newHarness(t)
 	r := h.run("", "auth", "login", "--cookies", h.cookieFile(), "--cookies-format", "json")
-	if r.code != 2 || len(h.daemon.imports) != 0 {
+	if r.code != 2 || h.mints() != 0 {
 		t.Fatalf("a Netscape file read as JSON: exit %d\n%s", r.code, r.stderr)
 	}
 	h.must("", "auth", "login", "--cookies", h.cookieFile(), "--cookies-format", "netscape")

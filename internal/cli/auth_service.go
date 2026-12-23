@@ -2,9 +2,10 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,222 +13,125 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Microck/wallapop-cli/internal/config"
-	"github.com/Microck/wallapop-cli/internal/galleton"
-	"github.com/Microck/wallapop-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
+const sharedServiceNote = "Every program of yours that uses Galleton shares this one service, so removing it stops background renewal for all of them."
+
 func (a *App) authServiceCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "service", Short: "Manage optional unattended session renewal"}
-	var dir string
-	run := &cobra.Command{Use: "run", Short: "Keep session renewal running until interrupted", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		state := a.sessionDir()
-		if dir != "" {
-			state = dir
-		}
-		c, err := galleton.Open(cmd.Context(), state, a.proxy)
-		if err != nil {
-			return err
-		}
-		defer c.Close()
-		tick := time.NewTicker(10 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-cmd.Context().Done():
-				return nil
-			case <-tick.C:
-				probe, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
-				err := c.Ping(probe)
-				cancel()
-				if err != nil {
-					// Returning an error lets an explicitly installed OS service restart.
-					return err
-				}
-			}
-		}
-	}}
-	run.Flags().StringVar(&dir, "dir", "", "absolute private state directory (used by installed services)")
-	cmd.AddCommand(run,
-		&cobra.Command{Use: "enable", Short: "Enable unattended renewal at OS login", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.authServiceChange(cmd.Context(), true) }},
-		&cobra.Command{Use: "disable", Short: "Remove unattended renewal at OS login", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.authServiceChange(cmd.Context(), false) }},
-		&cobra.Command{Use: "status", Short: "Inspect the session engine without starting it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			state := galleton.RuntimeStatus(cmd.Context(), a.sessionDir(), a.proxy)
-			unit, _, err := a.authServiceUnit()
-			if err == nil {
-				state["startup_installed"] = unit.installed()
-			}
-			return a.Printer.Print(state)
-		}},
-		&cobra.Command{Use: "stop", Short: "Stop an idle session engine without deleting credentials", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			if galleton.Configured() {
-				return output.Usagef("external daemon lifecycle is managed by its owner")
-			}
-			if _, err := os.Stat(a.sessionDir()); errors.Is(err, os.ErrNotExist) {
-				return a.Printer.Print(map[string]bool{"stopped": true})
-			}
-			if err := galleton.Stop(cmd.Context(), a.sessionDir()); err != nil {
+	cmd := &cobra.Command{Use: "service", Short: "Keep saved sessions renewed in the background", Long: "Keep saved sessions renewed in the background. It starts when you log in to your computer.\n\n" + sharedServiceNote}
+	cmd.AddCommand(
+		&cobra.Command{Use: "enable", Short: "Start background renewal, now and at every OS login", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := a.galletonService(cmd.Context(), "install"); err != nil {
 				return err
 			}
-			return a.Printer.Print(map[string]bool{"stopped": true})
+			return a.Printer.Print(map[string]bool{"startup_enabled": true})
 		}},
+		&cobra.Command{Use: "disable", Short: "Stop background renewal for every program that uses Galleton", Long: "Stop background renewal. Saved sessions stay.\n\n" + sharedServiceNote, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := a.removeOldService(cmd.Context()); err != nil {
+				return err
+			}
+			// Without its program there is no shared service.
+			program, err := galletonProgram()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(program); !errors.Is(err, fs.ErrNotExist) {
+				if err := a.galletonService(cmd.Context(), "remove"); err != nil {
+					return err
+				}
+				fmt.Fprintln(a.Stderr, "wallapop: background renewal is off for every program that uses Galleton; saved sessions stay")
+			}
+			return a.Printer.Print(map[string]bool{"startup_enabled": false})
+		}},
+		&cobra.Command{Use: "status", Short: "Show background renewal, its proxy and any pause", Args: cobra.NoArgs, RunE: a.authServiceStatus},
 	)
 	return cmd
 }
 
-func (a *App) authServiceUnit() (*serviceUnit, string, error) {
-	dir, err := filepath.Abs(a.sessionDir())
+type serviceStatus struct {
+	StartupInstalled bool       `json:"startup_installed"`
+	StateDir         string     `json:"state_dir,omitempty"`
+	Proxied          bool       `json:"proxied"`
+	PausedUntil      *time.Time `json:"paused_until,omitempty"`
+}
+
+func (a *App) authServiceStatus(cmd *cobra.Command, _ []string) error {
+	var st serviceStatus
+	if !a.hasGalleton() {
+		return a.Printer.Print(st)
+	}
+	c, err := a.galletonClient(cmd.Context())
 	if err != nil {
-		return nil, "", err
+		return managedError(cmd.Context(), err)
 	}
-	sum := sha256.Sum256([]byte(dir))
-	name := fmt.Sprintf("wallapop-session-%x", sum[:8])
-	switch runtime.GOOS {
-	case "linux":
-		return &serviceUnit{platform: "systemd", name: name + ".service", files: []string{filepath.Join(config.UserHome(), ".config", "systemd", "user", name+".service")}}, dir, nil
-	case "darwin":
-		return &serviceUnit{platform: "launchd", name: "dev.micr." + name, files: []string{filepath.Join(config.UserHome(), "Library", "LaunchAgents", "dev.micr."+name+".plist")}}, dir, nil
-	case "windows":
-		return &serviceUnit{platform: "schtasks", name: name, files: []string{filepath.Join(dir, "startup-installed")}}, dir, nil
-	default:
-		return nil, "", output.Usagef("startup installation is not supported on %s; use `wallapop auth service run` with your process supervisor", runtime.GOOS)
+	providers, err := c.Providers(cmd.Context())
+	if err != nil {
+		return managedError(cmd.Context(), err)
 	}
-}
-
-// Service definitions use absolute paths and never copy credential environment
-// variables. env is serviceEnv(): the variables that locate config.toml (so the
-// service reads the same proxy setting) plus WALLAPOP_PROXY, checked to carry
-// no credentials, so renewal keeps using the proxy the CLI uses.
-func authServiceDefinition(platform, name, exe, dir string, env [][2]string) string {
-	if platform == "systemd" {
-		var envLines strings.Builder
-		for _, kv := range env {
-			envLines.WriteString("Environment=" + systemdQuote(kv[0]+"="+kv[1]) + "\n")
+	for _, p := range providers {
+		if p.Name == providerName {
+			st.Proxied, st.PausedUntil = p.Proxied, p.PausedUntil
 		}
-		return "[Unit]\nDescription=Wallapop session renewal\n\n[Service]\nType=simple\n" + envLines.String() + "ExecStart=" + systemdQuote(exe) + " auth service run --dir " + systemdQuote(dir) + " --no-input\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
 	}
-	var envDict strings.Builder
-	if len(env) > 0 {
-		envDict.WriteString("<key>EnvironmentVariables</key><dict>")
-		for _, kv := range env {
-			envDict.WriteString("<key>" + xmlEscape(kv[0]) + "</key><string>" + xmlEscape(kv[1]) + "</string>")
+	st.StartupInstalled = renewalInstalled()
+	st.StateDir, _ = galletonDir()
+	return a.Printer.Print(st)
+}
+
+// galletonService runs `galleton service install` or `remove`. Removing works on
+// the installed program alone, so it also turns off a Galleton that cannot start.
+func (a *App) galletonService(ctx context.Context, action string) error {
+	if action == "install" {
+		if _, err := a.galletonClient(ctx); err != nil {
+			return managedError(ctx, err)
 		}
-		envDict.WriteString("</dict>\n")
 	}
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>` + xmlEscape(name) + `</string>
-<key>ProgramArguments</key><array><string>` + xmlEscape(exe) + `</string><string>auth</string><string>service</string><string>run</string><string>--dir</string><string>` + xmlEscape(dir) + `</string><string>--no-input</string></array>
-` + envDict.String() + `<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-</dict></plist>
-`
-}
-
-// serviceExec runs a service manager command (systemctl, launchctl,
-// schtasks). Tests replace it so enabling never reaches the real OS.
-var serviceExec = func(ctx context.Context, name string, args ...string) error {
-	return exec.CommandContext(ctx, name, args...).Run()
-}
-
-func (a *App) authServiceChange(ctx context.Context, enable bool) error {
-	res, err := a.authServiceApply(ctx, enable)
+	cmd, err := serviceCommand(ctx, action)
 	if err != nil {
 		return err
 	}
-	return a.Printer.Print(res)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		err = errors.Join(err, errors.New(strings.TrimSpace(string(out))))
+		if action == "install" {
+			// Galleton removes a service it could not register, also one that worked before.
+			err = fmt.Errorf("background renewal is off until `wallapop auth service enable` succeeds: %w", err)
+		}
+		return err
+	}
+	return nil
 }
 
-// authServiceApply installs or removes the renewal service and returns what
-// `auth service enable/disable` prints.
-func (a *App) authServiceApply(ctx context.Context, enable bool) (map[string]any, error) {
-	if externalEngine() {
-		return nil, output.Usagef("clear WALLAPOP_GALLETON_* overrides to manage the bundled engine's startup")
+// renewalInstalled reports whether the service runs the CLI's Galleton. It
+// needs no running daemon and is false when Galleton is not installed.
+func renewalInstalled() bool {
+	cmd, err := serviceCommand(context.Background(), "status")
+	if err != nil {
+		return false
 	}
-	u, dir, err := a.authServiceUnit()
+	out, err := cmd.Output()
+	var st struct{ Installed bool }
+	return err == nil && json.Unmarshal(out, &st) == nil && st.Installed
+}
+
+func serviceCommand(ctx context.Context, action string) (*exec.Cmd, error) {
+	program, err := galletonProgram()
 	if err != nil {
 		return nil, err
 	}
-	exe, err := os.Executable()
+	dir := filepath.Dir(filepath.Dir(program))
+	return exec.CommandContext(ctx, program, "service", action, "--dir", dir), nil
+}
+
+// galletonProgram is where client.Open puts Galleton: bin in its state directory.
+func galletonProgram() (string, error) {
+	dir, err := galletonDir()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	exe, err = filepath.Abs(exe)
-	if err != nil {
-		return nil, err
+	program := filepath.Join(dir, "bin", "galleton")
+	if runtime.GOOS == "windows" {
+		program += ".exe"
 	}
-	// Keep the installed path, not a Homebrew version's resolved target: upgrades
-	// replace that symlink. Daemon bootstrap resolves it before executing.
-	for _, p := range []string{dir, exe, u.files[0]} {
-		if !filepath.IsAbs(p) || strings.ContainsAny(p, "\r\n") {
-			return nil, output.Usagef("startup requires absolute single-line paths")
-		}
-	}
-	command := func(name string, args ...string) error {
-		if err := serviceExec(ctx, name, args...); err != nil {
-			return fmt.Errorf("%s failed: %w; startup configuration was retained for retry", name, err)
-		}
-		return nil
-	}
-	if enable {
-		if err := serviceProxyCheck(u.platform == "schtasks", a.Cfg.Proxy); err != nil {
-			return nil, err
-		}
-		// The same environment the watch units pin, so the service finds the
-		// same config.toml, and with it the same proxy, as this command.
-		env := serviceEnv()
-		// Prove startup works before registering it with the user's OS session.
-		if _, err := a.galletonClient(ctx); err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(filepath.Dir(u.files[0]), 0700); err != nil {
-			return nil, err
-		}
-		if u.platform != "schtasks" {
-			if err := os.WriteFile(u.files[0], []byte(authServiceDefinition(u.platform, u.name, exe, dir, env)), 0600); err != nil {
-				return nil, err
-			}
-		}
-		switch u.platform {
-		case "systemd":
-			if err := command("systemctl", "--user", "daemon-reload"); err != nil {
-				return nil, err
-			}
-			err = command("systemctl", "--user", "enable", "--now", u.name)
-		case "launchd":
-			_ = serviceExec(ctx, "launchctl", "unload", u.files[0])
-			err = command("launchctl", "load", u.files[0])
-		case "schtasks":
-			task := fmt.Sprintf(`"%s" auth service run --dir "%s" --no-input`, exe, dir)
-			if err = command("schtasks", "/Create", "/SC", "ONLOGON", "/TN", u.name, "/TR", task, "/IT", "/F"); err == nil {
-				// Keep the marker even if launching fails, so disable can unregister.
-				err = os.WriteFile(u.files[0], []byte(u.name), 0600)
-				if err == nil {
-					err = command("schtasks", "/Run", "/TN", u.name)
-				}
-			}
-		}
-	} else if u.installed() {
-		switch u.platform {
-		case "systemd":
-			err = command("systemctl", "--user", "disable", "--now", u.name)
-		case "launchd":
-			err = command("launchctl", "unload", u.files[0])
-		case "schtasks":
-			_ = serviceExec(ctx, "schtasks", "/End", "/TN", u.name)
-			err = command("schtasks", "/Delete", "/TN", u.name, "/F")
-		}
-		if err == nil {
-			err = os.Remove(u.files[0])
-			if u.platform == "systemd" && err == nil {
-				err = command("systemctl", "--user", "daemon-reload")
-			}
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"startup_enabled": enable, "platform": u.platform, "unit": u.name, "state_dir": dir}, nil
+	return program, nil
 }
