@@ -122,7 +122,7 @@ type Session struct {
 	// For a Galleton session it is the imported cookie's. Zero when unknown.
 	SessionExpires time.Time `toml:"session_expires,omitempty" json:"session_expires,omitempty"`
 	// SessionIssued is when the cookie SessionExpires belongs to was recorded:
-	// the login, then the engine's last renewal seen. Each renewal re-issues
+	// the login, then Galleton's last renewal seen. Each renewal re-issues
 	// the cookie, assumed to live as long, so SessionExpires moves.
 	SessionIssued time.Time `toml:"session_issued,omitempty" json:"-"`
 	UpdatedAt     time.Time `toml:"updated_at" json:"updated_at"`

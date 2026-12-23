@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/015cb7d9-4363-4f9d-90e0-e6598e996f97
 
 ## why
 
-if you already use wallapop and want it in the terminal, this cli gives you a practical path without the browser. search once and keep the results as a stream of events, talk to sellers from your own account, and use every filter the site offers, all from one static binary with no daemon. output is json by default, so scripts, agents, and shell pipelines all read the same thing.
+if you already use wallapop and want it in the terminal, this cli gives you a practical path without the browser. search once and keep the results as a stream of events, talk to sellers from your own account, and use every filter the site offers, all from one static binary. output is json by default, so scripts, agents, and shell pipelines all read the same thing.
 
 ## quickstart
 
@@ -68,11 +68,6 @@ go install github.com/Microck/wallapop-cli/cmd/wallapop@latest
 wallapop --version
 ```
 
-release binaries include the pinned Galleton session engine; there is no separate install.
-`go install` source builds prepare that same pinned engine on their first authenticated use,
-using the Go toolchain and module cache (network is needed only if the module is not cached).
-For a fully bundled source build, clone this repository and run `make install`.
-
 every release ships `checksums.txt` with a github provenance attestation:
 
 ```sh
@@ -111,11 +106,11 @@ wallapop auth login --cookies ~/Downloads/cookies.json
 cat cookies.txt | wallapop auth login --cookies-stdin
 ```
 
-the cli imports the session and stores rotated credentials in a private encrypted vault. `credentials.toml` holds a session reference and account metadata, not the managed cookie. existing saved sessions migrate on their next authenticated use. your account location becomes the default search centre.
+the session is stored encrypted and renewed for you. `credentials.toml` holds a session reference and account metadata, not the cookie. the first login downloads the small program that does this, [Galleton](https://github.com/Microck/galleton), and checks its checksum. your account location becomes the default search centre.
 
 Wallapop can still expire or revoke a session, so you may need to log in again.
 
-for renewal between commands, explicitly enable startup at OS login:
+to keep the session renewed between commands, enable background renewal:
 
 ```bash
 wallapop auth service enable
@@ -123,7 +118,7 @@ wallapop auth service status
 wallapop auth service disable
 ```
 
-`wallapop auth service run` is the foreground alternative for your own supervisor. the CLI never silently installs an OS startup service: after a successful `wallapop auth login` in a terminal it asks `keep this login alive in the background? [Y/n]`, and yes runs `wallapop auth service enable`. `--service` / `--no-service` answer without asking (`--service` works with `--no-input`); `--no-input`, CI, `WALLAPOP_SESSION_TOKEN` and a non-terminal skip the question. without the service, `wallapop auth status` and `wallapop doctor` warn (without failing) when the imported session cookie expires within 48 hours. see [session lifecycle and recovery](docs/galleton.md).
+it starts when you log in to your computer. other programs that use Galleton share the same service, so `disable` turns it off for them too. the cli never enables it without asking: after a successful `wallapop auth login` in a terminal it asks `keep this login alive in the background? [Y/n]`, and yes runs `wallapop auth service enable`. `--service` / `--no-service` answer without asking (`--service` works with `--no-input`); `--no-input`, CI, `WALLAPOP_SESSION_TOKEN` and a non-terminal skip the question. without the service, `wallapop auth status` and `wallapop doctor` warn (without failing) when the imported session cookie expires within 48 hours. see [saved sessions](docs/galleton.md).
 
 check session status or verify credentials:
 
@@ -150,13 +145,13 @@ wallapop search "bici" --format jsonl
 
 ### proxy
 
-set `proxy` in config.toml or `WALLAPOP_PROXY` (`socks5h://127.0.0.1:1080`, `http://host:port`). all wallapop traffic then goes through it, session renewals included, and if it is unreachable the command fails with exit `6`; it never falls back to a direct connection. config.toml is world-readable, so a proxy with credentials goes in `WALLAPOP_PROXY` only.
+set `proxy` in config.toml or `WALLAPOP_PROXY` (`socks5h://127.0.0.1:1080`, `http://host:port`). all wallapop traffic then goes through it, session renewals included, and if it is unreachable the command fails with exit `6`; it never falls back to a direct connection. saved sessions keep the proxy they were set up with: change it with `config set proxy`, or set the variable and run `wallapop auth refresh`. config.toml is world-readable, so a proxy with credentials goes in `WALLAPOP_PROXY` only.
 
 ```bash
 wallapop config set proxy socks5h://127.0.0.1:1080
 ```
 
-when wallapop's cloudfront blocks a request (its 403 page, or a 429), the command exits `5` and the cli pauses session renewals for 15 minutes so they stop knocking from the same address. `wallapop auth service status` shows the pause. see [session lifecycle and recovery](docs/galleton.md#blocks-and-pauses).
+when wallapop's cloudfront blocks a request (its 403 page, or a 429), the command exits `5` and the cli pauses session renewals for 15 minutes so they stop knocking from the same address. `wallapop auth service status` shows the pause. see [saved sessions](docs/galleton.md#blocks-and-pauses).
 
 ## updates
 
@@ -181,7 +176,7 @@ eligible interactive commands check for a new stable release at most once a day 
 | command | what it does |
 |---|---|
 | `auth login / status / refresh / logout` | import, inspect, renew or forget a managed session |
-| `auth service enable / disable / status / run / stop` | explicitly manage unattended renewal and inspect the bundled engine |
+| `auth service enable / disable / status` | keep saved sessions renewed in the background |
 | `profile list / use / remove` | several accounts side by side |
 | `search [keywords] [--filter k=v]...` | search around your location; `search filters` lists valid keys |
 | `category list` | category ids |

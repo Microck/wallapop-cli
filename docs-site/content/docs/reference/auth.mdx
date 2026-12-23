@@ -34,9 +34,9 @@ Netscape cookies.txt, Cookie-Editor or EditThisCookie JSON (an array or a
 header or a=b; c=d pairs, or the bare session cookie value. A whole-browser
 export is fine: only wallapop.com cookies are read.
 
-The CLI starts its bundled Galleton session engine automatically. The engine
-renews tokens and stores rotated cookies in its encrypted private vault.
-Nothing else from the export is kept. Google, Apple and Facebook accounts work the
+The session is stored encrypted on this computer and renewed automatically by
+Galleton, a small helper that the CLI downloads on the first login. Nothing
+else from the export is kept. Google, Apple and Facebook accounts work the
 same way, since the cookie is what the browser holds after any login method.
 
 In a terminal, a successful login then asks whether to keep it alive in the
@@ -74,64 +74,52 @@ wallapop auth logout [flags]
 
 ## `wallapop auth refresh`
 
-Renew the session through the managed engine
+Renew the session now
 
 ```bash
 wallapop auth refresh
 ```
 
-Renew the session through the managed engine.
+Renew the session now, and let saved sessions renew through the current proxy
+setting from now on.
 
-Galleton owns credential rotation and persistence. A refresh can still fail when
-Wallapop revokes the session or requires a new browser login. Enable unattended
-renewal explicitly with "wallapop auth service enable".
+A refresh can fail when Wallapop revokes the session or requires a new browser
+login. "wallapop auth service enable" renews in the background.
 
 ## `wallapop auth service`
 
-Manage optional unattended session renewal
+Keep saved sessions renewed in the background
+
+Keep saved sessions renewed in the background. It starts when you log in to your computer.
+
+Every program of yours that uses Galleton shares this one service, so removing it stops background renewal for all of them.
 
 ### `wallapop auth service disable`
 
-Remove unattended renewal at OS login
+Stop background renewal for every program that uses Galleton
 
 ```bash
 wallapop auth service disable
 ```
 
+Stop background renewal. Saved sessions stay.
+
+Every program of yours that uses Galleton shares this one service, so removing it stops background renewal for all of them.
+
 ### `wallapop auth service enable`
 
-Enable unattended renewal at OS login
+Start background renewal, now and at every OS login
 
 ```bash
 wallapop auth service enable
 ```
 
-### `wallapop auth service run`
-
-Keep session renewal running until interrupted
-
-```bash
-wallapop auth service run [flags]
-```
-
-| Flag | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--dir` | string | - | absolute private state directory (used by installed services) |
-
 ### `wallapop auth service status`
 
-Inspect the session engine without starting it
+Show background renewal, its proxy and any pause
 
 ```bash
 wallapop auth service status
-```
-
-### `wallapop auth service stop`
-
-Stop an idle session engine without deleting credentials
-
-```bash
-wallapop auth service stop
 ```
 
 ## `wallapop auth status`

@@ -3,8 +3,7 @@ title: Install
 description: Get the binary on macOS, Linux or Windows.
 ---
 <Callout type="info" title="Release binaries">
-  Release builds include the pinned Galleton session engine. No separate daemon installation
-  is required. Releases ship `checksums.txt` with a GitHub provenance attestation.
+  Releases ship `checksums.txt` with a GitHub provenance attestation.
 </Callout>
 
 ## Installer
@@ -55,11 +54,6 @@ The package covers Linux amd64 and arm64, verifies the checksum and installs the
 go install github.com/Microck/wallapop-cli/cmd/wallapop@latest
 wallapop --version
 ```
-
-A plain Go install builds the pinned engine on first authenticated use, using the Go
-toolchain and module cache. An uncached module needs download access once. To include the
-engine before installation, clone the repository and run `make install`; release binaries
-also work without Go or an engine download at runtime.
 
 ## Check it works
 

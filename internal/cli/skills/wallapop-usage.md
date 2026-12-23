@@ -23,9 +23,9 @@ wallapop auth login --cookies cookies.txt        # cookies.txt, Cookie-Editor/Ed
 wallapop auth status --check
 ```
 
-The bundled Galleton engine encrypts the imported session and rotated access credentials; the CLI stores only its reference. Profiles: `--profile NAME` or `WALLAPOP_PROFILE`.
+The session is stored encrypted and renewed; `credentials.toml` holds only its reference. The first login downloads the program that does this (Galleton). Profiles: `--profile NAME` or `WALLAPOP_PROFILE`.
 
-The engine starts automatically when needed, migrates legacy cookies safely, and is shared by concurrent CLI/watch/MCP commands. It shuts down after the last client exits. To renew between commands, explicitly run `wallapop auth service enable`. Agents log in with `--no-input` and pass `--service` only when the user asked for background renewal (`--no-service` otherwise); a `warning` in `auth status` or a `renewal` warning in `doctor` means the imported session cookie expires within 48 h with no service installed, so tell the user. `disable` removes startup, `status` inspects it (including `paused_until` and `proxied`), and `run` stays in the foreground. No extra Galleton install or environment variables are needed. Revocation or provider changes can still require a fresh browser export. `auth refresh` requests renewal; `auth status --check` verifies a token, not a guarantee of future session lifetime. After a CloudFront block (exit 5) the CLI pauses renewals for 15 minutes.
+To keep it renewed between commands, run `wallapop auth service enable`. Other programs share that service, so run `disable` only when the user asked for it: it stops background renewal for them too. Log in with `--no-input`, and pass `--service` only when the user asked for background renewal (`--no-service` otherwise). A `warning` in `auth status` or a `renewal` warning in `doctor` means the session cookie expires within 48 h with no service installed, so tell the user. `auth service status` shows `paused_until` and `proxied`. After a CloudFront block (exit 5) the CLI pauses renewals for 15 minutes. Wallapop can still end a session, which needs a fresh browser export. `auth refresh` requests renewal; `auth status --check` verifies a token, not a guarantee of future session lifetime.
 
 ## Saved searches
 
@@ -98,4 +98,4 @@ Not tools, on purpose: `item reserve`, `item reactivate`, `item sold`, `item del
 
 ## Config
 
-`$XDG_CONFIG_HOME/wallapop-cli/config.toml`; `wallapop config set watch.interval 10m`; `wallapop config set proxy socks5h://127.0.0.1:1080` (or env `WALLAPOP_PROXY`, which wins and may carry credentials; all Wallapop traffic and renewals, never falls back to direct, exit 6 if unreachable); `wallapop config path`. Session references live in `credentials.toml` (0600), the private engine vault in the adjacent `galleton/` directory, state in `$XDG_DATA_HOME/wallapop-cli/state.db`.
+`$XDG_CONFIG_HOME/wallapop-cli/config.toml`; `wallapop config set watch.interval 10m`; `wallapop config set proxy socks5h://127.0.0.1:1080` (or env `WALLAPOP_PROXY`, which wins and may carry credentials; all Wallapop traffic and renewals, never falls back to direct, exit 6 if unreachable; saved sessions keep their proxy until `config set proxy` or `auth refresh`); `wallapop config path`. Session references live in `credentials.toml` (0600), the encrypted sessions in `$XDG_CONFIG_HOME/galleton/`, state in `$XDG_DATA_HOME/wallapop-cli/state.db`.

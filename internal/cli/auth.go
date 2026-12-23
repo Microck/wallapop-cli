@@ -46,9 +46,9 @@ Netscape cookies.txt, Cookie-Editor or EditThisCookie JSON (an array or a
 header or a=b; c=d pairs, or the bare session cookie value. A whole-browser
 export is fine: only wallapop.com cookies are read.
 
-The CLI starts its bundled Galleton session engine automatically. The engine
-renews tokens and stores rotated cookies in its encrypted private vault.
-Nothing else from the export is kept. Google, Apple and Facebook accounts work the
+The session is stored encrypted on this computer and renewed automatically by
+Galleton, a small helper that the CLI downloads on the first login. Nothing
+else from the export is kept. Google, Apple and Facebook accounts work the
 same way, since the cookie is what the browser holds after any login method.
 
 In a terminal, a successful login then asks whether to keep it alive in the
@@ -289,18 +289,18 @@ func timePtr(t time.Time) *time.Time {
 func (a *App) authRefreshCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "refresh",
-		Short: "Renew the session through the managed engine",
-		Long: `Renew the session through the managed engine.
+		Short: "Renew the session now",
+		Long: `Renew the session now, and let saved sessions renew through the current proxy
+setting from now on.
 
-Galleton owns credential rotation and persistence. A refresh can still fail when
-Wallapop revokes the session or requires a new browser login. Enable unattended
-renewal explicitly with "wallapop auth service enable".`,
+A refresh can fail when Wallapop revokes the session or requires a new browser
+login. "wallapop auth service enable" renews in the background.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a.requireSession(); err != nil {
 				return err
 			}
-			// Explicitly refresh in the daemon, even when it has a cached token.
+			// Renew even when Galleton has a cached token.
 			if err := a.refreshSession(cmd.Context()); err != nil {
 				return err
 			}

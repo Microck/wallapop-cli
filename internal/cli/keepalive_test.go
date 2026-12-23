@@ -1,13 +1,12 @@
 package cli_test
 
 import (
-	"errors"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,56 +16,66 @@ import (
 
 const renewalPrompt = "keep this login alive in the background? [Y/n]"
 
-// renewalHarness fakes the terminal and the service manager: enabling runs
-// the real `auth service enable` code, writing the unit under the temp HOME,
-// and records the systemctl calls instead of running them.
-func renewalHarness(t *testing.T, tty bool) (*harness, func() []string) {
+// fakeSystemctl puts a systemctl on PATH that records its arguments, and with
+// failEnable refuses to enable a unit. It never starts one, which makes
+// Galleton start its daemon itself, as it does where systemd is out of reach.
+func fakeSystemctl(t *testing.T, h *harness, failEnable bool) (calls func() string) {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the renewal service tests use the systemd layout")
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	failing := "start"
+	if failEnable {
+		failing = "start|enable"
 	}
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$2\" in " + failing + ") exit 1;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		raw, _ := os.ReadFile(log)
+		return string(raw)
+	}
+}
+
+// renewalHarness fakes the terminal and systemd. Enabling runs the real
+// `galleton service install`.
+func renewalHarness(t *testing.T, tty bool) (*harness, func() string) {
+	t.Helper()
 	t.Setenv("CI", "")
 	h := newHarness(t)
-	var mu sync.Mutex
-	var calls []string
-	t.Cleanup(cli.UseServiceExec(func(name string, args ...string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		calls = append(calls, name+" "+strings.Join(args, " "))
-		return nil
-	}))
-	t.Cleanup(cli.UseBundledEngine())
 	t.Cleanup(cli.UsePromptTerminal(tty))
-	return h, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), calls...)
-	}
+	return h, fakeSystemctl(t, h, false)
 }
 
-func (h *harness) renewalUnits() []string {
-	units, _ := filepath.Glob(filepath.Join(h.home, ".config", "systemd", "user", "wallapop-session-*.service"))
-	return units
+func (h *harness) renewalOn() bool {
+	_, err := os.Stat(filepath.Join(h.home, "config", "systemd", "user", "galleton.service"))
+	return err == nil
 }
 
-func enabled(calls []string) bool {
-	for _, c := range calls {
-		if strings.HasPrefix(c, "systemctl --user enable --now wallapop-session-") {
-			return true
-		}
+// oldUnit writes the login service that wallapop-cli v0.6.1 installed.
+func (h *harness) oldUnit(dir string) string {
+	h.t.Helper()
+	sum := sha256.Sum256([]byte(dir))
+	path := filepath.Join(h.home, ".config", "systemd", "user", fmt.Sprintf("wallapop-session-%x.service", sum[:8]))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		h.t.Fatal(err)
 	}
-	return false
+	if err := os.WriteFile(path, []byte("[Service]\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	return path
 }
 
 func TestLoginPromptEnablesRenewal(t *testing.T) {
 	for _, answer := range []string{"\n", "y\n", "YES\n"} {
 		h, calls := renewalHarness(t, true)
 		r := h.must(answer, "auth", "login", "--cookies", h.cookieFile())
-		if !strings.Contains(r.stderr, renewalPrompt) || !strings.Contains(r.stderr, "background renewal on (systemd wallapop-session-") {
+		if !strings.Contains(r.stderr, renewalPrompt) || !strings.Contains(r.stderr, "background renewal on") {
 			t.Fatalf("answer %q: %s", answer, r.stderr)
 		}
-		if !enabled(calls()) || len(h.renewalUnits()) != 1 {
-			t.Fatalf("answer %q: not enabled: %v %v", answer, calls(), h.renewalUnits())
+		if !strings.Contains(calls(), "--user enable galleton.service") || !h.renewalOn() {
+			t.Fatalf("answer %q: not enabled: %v", answer, calls())
 		}
 		var st map[string]any
 		decode(t, r.stdout, &st)
@@ -83,7 +92,7 @@ func TestLoginPromptNoPrintsHint(t *testing.T) {
 		if !strings.Contains(r.stderr, renewalPrompt) || !strings.Contains(r.stderr, "run `wallapop auth service enable` later to turn it on") {
 			t.Fatalf("answer %q: %s", answer, r.stderr)
 		}
-		if len(calls()) != 0 || len(h.renewalUnits()) != 0 {
+		if calls() != "" || h.renewalOn() {
 			t.Fatalf("answer %q installed the service: %v", answer, calls())
 		}
 	}
@@ -107,7 +116,7 @@ func TestLoginDoesNotAskWithoutATerminalOrInCI(t *testing.T) {
 				t.Setenv(c.env[0], c.env[1])
 			}
 			r := h.must("y\n", append([]string{"auth", "login", "--cookies", h.cookieFile()}, c.extra...)...)
-			if strings.Contains(r.stderr, renewalPrompt) || len(calls()) != 0 {
+			if strings.Contains(r.stderr, renewalPrompt) || calls() != "" {
 				t.Fatalf("asked or installed: %s %v", r.stderr, calls())
 			}
 		})
@@ -125,7 +134,7 @@ func TestEnvSessionIsNeverOfferedRenewal(t *testing.T) {
 	h.setSessionExpiry(time.Now().Add(time.Hour))
 	var st map[string]any
 	decode(t, h.must("", "auth", "status").stdout, &st)
-	if st["warning"] != nil || len(calls()) != 0 {
+	if st["warning"] != nil || calls() != "" {
 		t.Fatalf("env session: %v %v", st, calls())
 	}
 }
@@ -133,7 +142,7 @@ func TestEnvSessionIsNeverOfferedRenewal(t *testing.T) {
 func TestLoginServiceFlagEnablesWithoutAsking(t *testing.T) {
 	h, calls := renewalHarness(t, false)
 	r := h.must("", "auth", "login", "--cookies", h.cookieFile(), "--no-input", "--service")
-	if strings.Contains(r.stderr, renewalPrompt) || !enabled(calls()) || len(h.renewalUnits()) != 1 {
+	if strings.Contains(r.stderr, renewalPrompt) || !strings.Contains(calls(), "--user enable galleton.service") || !h.renewalOn() {
 		t.Fatalf("%s %v", r.stderr, calls())
 	}
 	if r := h.run("", "auth", "login", "--cookies", h.cookieFile(), "--service", "--no-service"); r.code != 2 || !strings.Contains(r.stderr, "exclusive") {
@@ -144,21 +153,20 @@ func TestLoginServiceFlagEnablesWithoutAsking(t *testing.T) {
 func TestLoginSkipsThePromptWhenRenewalIsInstalled(t *testing.T) {
 	h, calls := renewalHarness(t, true)
 	h.must("\n", "auth", "login", "--cookies", h.cookieFile())
-	before := len(calls())
+	before := calls()
 	r := h.must("\n", "auth", "login", "--cookies", h.cookieFile())
-	if strings.Contains(r.stderr, renewalPrompt) || len(calls()) != before {
+	if strings.Contains(r.stderr, renewalPrompt) || calls() != before {
 		t.Fatalf("asked again: %s %v", r.stderr, calls())
 	}
-	// --service always enables again: that retries an enable that failed
-	// after writing the unit file.
+	// --service always enables again, which repairs a broken service.
 	r = h.must("", "auth", "login", "--cookies", h.cookieFile(), "--service")
-	if !strings.Contains(r.stderr, "background renewal on") || len(calls()) == before {
+	if !strings.Contains(r.stderr, "background renewal on") || calls() == before {
 		t.Fatalf("--service did not enable again: %s %v", r.stderr, calls())
 	}
 }
 
 // setSessionExpiry rewrites the stored session cookie expiry, recorded as
-// issued now, after any renewal the engine has made.
+// issued now, after any renewal so far.
 func (h *harness) setSessionExpiry(at time.Time) {
 	h.t.Helper()
 	h.setSession(time.Now(), at)
@@ -241,7 +249,7 @@ func TestRenewalWarningThresholds(t *testing.T) {
 	}
 }
 
-// A renewal by the engine re-issues the session cookie: the recorded expiry
+// A renewal by Galleton re-issues the session cookie: the recorded expiry
 // moves forward by the recorded lifetime and the warning clears.
 func TestEngineRenewalMovesTheSessionExpiry(t *testing.T) {
 	h, _ := renewalHarness(t, false)
@@ -270,18 +278,13 @@ func TestEngineRenewalMovesTheSessionExpiry(t *testing.T) {
 // login asks again instead of reading a half-installed service as on.
 func TestFailedEnableFromLoginIsNotInstalled(t *testing.T) {
 	h, _ := renewalHarness(t, true)
-	t.Cleanup(cli.UseServiceExec(func(name string, args ...string) error {
-		if name == "systemctl" && len(args) > 1 && args[1] == "enable" {
-			return errors.New("exit status 1")
-		}
-		return nil
-	}))
+	fakeSystemctl(t, h, true)
 	r := h.must("\n", "auth", "login", "--cookies", h.cookieFile())
-	if !strings.Contains(r.stderr, "background renewal could not be enabled") || len(h.renewalUnits()) != 0 {
-		t.Fatalf("%s %v", r.stderr, h.renewalUnits())
+	if !strings.Contains(r.stderr, "background renewal could not be enabled") || h.renewalOn() {
+		t.Fatalf("%s %v", r.stderr, h.renewalOn())
 	}
-	if r := h.run("", "auth", "login", "--cookies", h.cookieFile(), "--service"); r.code == 0 || len(h.renewalUnits()) != 0 {
-		t.Fatalf("--service: %d %s %v", r.code, r.stderr, h.renewalUnits())
+	if r := h.run("", "auth", "login", "--cookies", h.cookieFile(), "--service"); r.code == 0 || h.renewalOn() {
+		t.Fatalf("--service: %d %s %v", r.code, r.stderr, h.renewalOn())
 	}
 	if r := h.must("n\n", "auth", "login", "--cookies", h.cookieFile()); !strings.Contains(r.stderr, renewalPrompt) {
 		t.Fatalf("not asked again: %s", r.stderr)

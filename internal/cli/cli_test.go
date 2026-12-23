@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,14 +25,17 @@ import (
 // an isolated XDG home. Every test goes through here; nothing reaches into
 // package internals.
 type harness struct {
-	t      *testing.T
-	fake   *fakewallapop.Server
-	home   string
-	daemon *fakeGalleton
+	t        *testing.T
+	fake     *fakewallapop.Server
+	home     string
+	galleton string // the shared Galleton directory of the test's user
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("only on Linux can the CLI and Galleton be told to trust the fake's certificate")
+	}
 	fake := fakewallapop.New()
 	t.Cleanup(fake.Close)
 	home := t.TempDir()
@@ -50,13 +52,15 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("WALLAPOP_PROFILE", "")
 	t.Setenv("WALLAPOP_SESSION_TOKEN", "")
 	t.Setenv("WALLAPOP_CONFIG", "")
+	t.Setenv("WALLAPOP_GALLETON_DIR", "")
+	t.Setenv("WALLAPOP_PROXY", "")
 	t.Setenv("NO_COLOR", "")
 	for k, v := range fake.Env() {
 		t.Setenv(k, v)
 	}
-	d := enableGalleton(t)
-	d.provider = fake
-	return &harness{t: t, fake: fake, home: home, daemon: d}
+	h := &harness{t: t, fake: fake, home: home}
+	h.installGalleton()
+	return h
 }
 
 type result struct {
@@ -1245,9 +1249,7 @@ func TestWatchCheckUsesManagedTokenAndWarnsWhenRenewalFails(t *testing.T) {
 
 	// A rejected session is a warning: the watches still ran, exit stays 0.
 	h.fake.MintEmpty = true
-	h.daemon.mu.Lock()
-	h.daemon.tokens = map[string]string{}
-	h.daemon.mu.Unlock()
+	h.run("", "auth", "refresh")
 	r := h.must("", "watch", "check", "--all")
 	if !strings.Contains(r.stderr, "keepalive") || !strings.Contains(r.stderr, "auth login") {
 		t.Fatalf("expected a keepalive warning on stderr, got: %q", r.stderr)
@@ -1844,18 +1846,17 @@ func TestDebugStepsMissingArguments(t *testing.T) {
 
 func TestDebugStepsPreservesJSONNumbers(t *testing.T) {
 	h := newHarness(t)
-	h.login()
 	// Echo the actual HTTP body rather than decode it through float64.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := h.fake.Config.Handler
+	h.fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v3/steps" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.Copy(w, r.Body)
 			return
 		}
-		h.fake.Config.Handler.ServeHTTP(w, r)
-	}))
-	defer server.Close()
-	t.Setenv("WALLAPOP_API_BASE_URL", server.URL)
+		fake.ServeHTTP(w, r)
+	})
+	h.login()
 	payload := `{"id":9007199254740993}`
 	file := filepath.Join(h.home, "payload.json")
 	if err := os.WriteFile(file, []byte(payload), 0600); err != nil {

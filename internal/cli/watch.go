@@ -20,7 +20,6 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/Microck/wallapop-cli/internal/config"
-	"github.com/Microck/wallapop-cli/internal/galleton"
 	"github.com/Microck/wallapop-cli/internal/output"
 	"github.com/Microck/wallapop-cli/internal/sink"
 	"github.com/Microck/wallapop-cli/internal/store"
@@ -775,7 +774,7 @@ func (a *App) serviceCommandLine() (string, []string, error) {
 // Wallapop directly; install refuses one carrying credentials.
 var (
 	serviceEnvXDGKeys = []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}
-	serviceEnvURLKeys = []string{"WALLAPOP_API_BASE_URL", "WALLAPOP_WEB_BASE_URL", "WALLAPOP_PUBNUB_BASE_URL", galleton.ProxyEnv}
+	serviceEnvURLKeys = []string{"WALLAPOP_API_BASE_URL", "WALLAPOP_WEB_BASE_URL", "WALLAPOP_PUBNUB_BASE_URL", proxyEnv}
 )
 
 // serviceProxyCheck runs before a scheduled job is installed. WALLAPOP_PROXY
@@ -786,7 +785,7 @@ var (
 // job would connect directly, so install refuses. configProxy is the loaded
 // config's proxy.
 func serviceProxyCheck(windows bool, configProxy string) error {
-	raw := os.Getenv(galleton.ProxyEnv)
+	raw := os.Getenv(proxyEnv)
 	if windows {
 		if raw != "" {
 			return output.Usagef("a Windows scheduled task does not get WALLAPOP_PROXY, so it would connect directly. Set the proxy with `wallapop config set proxy URL` and unset WALLAPOP_PROXY")
